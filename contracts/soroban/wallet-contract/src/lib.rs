@@ -32,7 +32,7 @@ pub enum WalletError {
     InsufficientAvailableBalance = 20,
     ProposalNotExpired = 21,
     ProposalReleased = 22,
-    CircuitBreakerActive = 25,
+    LedgerSequenceTooOld = 24,
 }
 
 #[contracttype]
@@ -52,7 +52,7 @@ enum DataKey {
     PendingAdmin,
     Reserved(Address),
     Released(u64),
-    CircuitBreaker,
+    MaxProposalAgeLedgers,
 }
 
 #[contracttype]
@@ -67,6 +67,7 @@ pub struct WithdrawalProposal {
     pub expiry: u64,
     pub approval_count: u32,
     pub executed: bool,
+    pub created_sequence: u32,
 }
 
 #[contractevent]
@@ -389,6 +390,7 @@ impl WalletContract {
             expiry,
             approval_count: 1,
             executed: false,
+            created_sequence: env.ledger().sequence(),
         };
         env.storage().instance().set(&DataKey::Proposal(id), &proposal);
         env.storage().instance().set(&DataKey::Approval(id, proposer), &true);
@@ -424,6 +426,7 @@ impl WalletContract {
         if env.ledger().timestamp() >= proposal.expiry {
             fail(&env, WalletError::ProposalExpired);
         }
+        check_ledger_freshness(&env, proposal.created_sequence);
         if proposal.executed {
             fail(&env, WalletError::ProposalExecuted);
         }
@@ -502,6 +505,7 @@ impl WalletContract {
         if proposal.executed {
             fail(&env, WalletError::ProposalExecuted);
         }
+        check_ledger_freshness(&env, proposal.created_sequence);
         let threshold: u32 = env.storage().instance().get(&DataKey::Threshold).unwrap();
         if proposal.approval_count < threshold {
             fail(&env, WalletError::InsufficientApprovals);
@@ -609,23 +613,11 @@ impl WalletContract {
         STORAGE_SCHEMA_VERSION
     }
 
-    /// Trips or clears the circuit breaker. Admin only.
-    /// When active, propose_withdrawal and execute both fail with CircuitBreakerActive.
-    pub fn set_circuit_breaker(env: Env, caller: Address, active: bool) {
+    /// Sets the maximum ledger-sequence age for proposals. Admin only.
+    /// Approve and execute fail with `LedgerSequenceTooOld` for older proposals.
+    pub fn set_max_proposal_age(env: Env, caller: Address, max_age_ledgers: u32) {
         require_admin(&env, &caller);
-        env.storage().instance().set(&DataKey::CircuitBreaker, &active);
-        CircuitBreakerTripped {
-            event_type: Symbol::new(&env, "wallet_circuit_breaker"),
-            schema_version: 1,
-            tripped_by: caller,
-            active,
-        }
-        .publish(&env);
-    }
-
-    /// Returns true if the circuit breaker is active.
-    pub fn circuit_breaker_active(env: Env) -> bool {
-        env.storage().instance().get(&DataKey::CircuitBreaker).unwrap_or(false)
+        env.storage().instance().set(&DataKey::MaxProposalAgeLedgers, &max_age_ledgers);
     }
 }
 
@@ -691,6 +683,14 @@ fn require_signer(env: &Env, signer: &Address) {
 
 fn fail(env: &Env, error: WalletError) -> ! {
     panic_with_error!(env, error)
+}
+
+fn check_ledger_freshness(env: &Env, created_sequence: u32) {
+    let max_age: u32 = env.storage().instance().get(&DataKey::MaxProposalAgeLedgers).unwrap_or(1000);
+    let age = env.ledger().sequence().saturating_sub(created_sequence);
+    if age > max_age {
+        fail(env, WalletError::LedgerSequenceTooOld);
+    }
 }
 
 #[cfg(test)]
