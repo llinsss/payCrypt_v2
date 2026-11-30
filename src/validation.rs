@@ -312,23 +312,13 @@ fn crc16_xmodem(data: &[u8]) -> u16 {
     crc
 }
 
-/// SEP-41 interface methods a recipient contract must expose for token transfers.
-pub const REQUIRED_SEP41_METHODS: &[&str] = &["transfer", "balance"];
-
-/// Check that a recipient contract exposes the SEP-41 interface required by
-/// Soroban token payouts (issue #785).
+/// Validate that an issued asset has a legal code AND a valid issuer account ID.
 ///
-/// `exported_methods` is the list of function names exported by the contract,
-/// obtained from a prior contract meta query. Returns the first missing method
-/// name, or `Ok(())` when all required methods are present.
-pub fn check_recipient_contract_compatibility<'a>(
-    exported_methods: &[&'a str],
-) -> Result<(), &'a str> {
-    for &required in REQUIRED_SEP41_METHODS {
-        if !exported_methods.contains(&required) {
-            return Err(required);
-        }
-    }
+/// Convenience wrapper for issue #783: combines the two validation rules that
+/// every issued-asset path must pass before hitting Soroban.
+pub fn validate_issued_asset(code: &str, issuer: &str) -> Result<(), ValidationError> {
+    validate_asset_code(code)?;
+    AccountId::parse(issuer)?;
     Ok(())
 }
 
