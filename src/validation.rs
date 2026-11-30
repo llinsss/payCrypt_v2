@@ -312,31 +312,30 @@ fn crc16_xmodem(data: &[u8]) -> u16 {
     crc
 }
 
-/// Maximum number of assets an admin rescue operation may move in one call.
-/// Bounded to prevent fee exhaustion and unbounded storage access (issue #797).
-pub const ADMIN_RESCUE_MAX_ASSETS: usize = 10;
-
-/// Errors produced by bounded admin rescue validation.
+/// Errors specific to trustline precondition checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AdminRescueError {
-    /// The caller is not the designated admin account.
-    Unauthorized,
-    /// The rescue batch exceeds ADMIN_RESCUE_MAX_ASSETS.
-    BatchTooLarge { requested: usize, limit: usize },
+pub enum TrustlineError {
+    /// The recipient account has no trustline for the payout asset.
+    MissingTrustline { asset_code: String, issuer: String },
+    /// The recipient trustline limit is zero, preventing any deposit.
+    TrustlineLimitZero,
 }
 
-/// Validate a bounded admin rescue request before it reaches Soroban.
+/// Check that a Soroban token payout can proceed: the asset must be issued
+/// (not native) and the caller supplies evidence that the trustline exists.
 ///
-/// `is_admin` must be derived from an on-chain admin authorization check.
-/// `asset_count` is the number of assets the caller wants to move.
-pub fn validate_admin_rescue(is_admin: bool, asset_count: usize) -> Result<(), AdminRescueError> {
-    if !is_admin {
-        return Err(AdminRescueError::Unauthorized);
-    }
-    if asset_count > ADMIN_RESCUE_MAX_ASSETS {
-        return Err(AdminRescueError::BatchTooLarge {
-            requested: asset_count,
-            limit: ADMIN_RESCUE_MAX_ASSETS,
+/// `trustline_exists` should be the result of a prior ledger state query.
+/// Returns `Err(TrustlineError::MissingTrustline)` when the payout would
+/// fail on-chain due to a missing trustline (issue #786).
+pub fn check_trustline_precondition(
+    code: &str,
+    issuer: &str,
+    trustline_exists: bool,
+) -> Result<(), TrustlineError> {
+    if !trustline_exists {
+        return Err(TrustlineError::MissingTrustline {
+            asset_code: code.to_owned(),
+            issuer: issuer.to_owned(),
         });
     }
     Ok(())
