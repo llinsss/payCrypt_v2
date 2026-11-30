@@ -32,7 +32,7 @@ pub enum WalletError {
     InsufficientAvailableBalance = 20,
     ProposalNotExpired = 21,
     ProposalReleased = 22,
-    InvalidFeeConfig = 26,
+    CircuitBreakerActive = 25,
 }
 
 #[contracttype]
@@ -52,8 +52,7 @@ enum DataKey {
     PendingAdmin,
     Reserved(Address),
     Released(u64),
-    FeeRecipient,
-    FeeBasisPoints,
+    CircuitBreaker,
 }
 
 #[contracttype]
@@ -165,13 +164,13 @@ pub struct WithdrawalReleased {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FeeConfigUpdated {
+pub struct CircuitBreakerTripped {
     #[topic]
     pub event_type: Symbol,
     #[topic]
     pub schema_version: u32,
-    pub recipient: Address,
-    pub basis_points: u32,
+    pub tripped_by: Address,
+    pub active: bool,
 }
 
 #[contract]
@@ -352,7 +351,9 @@ impl WalletContract {
         expiry: u64,
     ) -> u64 {
         require_signer(&env, &proposer);
-        ensure_not_reentrant(&env);
+        if env.storage().instance().get::<_, bool>(&DataKey::CircuitBreaker).unwrap_or(false) {
+            fail(&env, WalletError::CircuitBreakerActive);
+        }
         if !env.storage().instance().get(&DataKey::SupportedToken(token_address.clone())).unwrap_or(false) {
             fail(&env, WalletError::UnsupportedToken);
         }
@@ -487,7 +488,9 @@ impl WalletContract {
     /// Emits `wallet_withdrawal_executed`.
     pub fn execute(env: Env, caller: Address, proposal_id: u64) {
         require_signer(&env, &caller);
-        ensure_not_reentrant(&env);
+        if env.storage().instance().get::<_, bool>(&DataKey::CircuitBreaker).unwrap_or(false) {
+            fail(&env, WalletError::CircuitBreakerActive);
+        }
         let mut proposal = get_proposal(&env, proposal_id);
         let execution_nonce: u64 = env.storage().instance().get(&DataKey::ExecutionNonce).unwrap_or(0);
         if proposal.nonce != execution_nonce {
@@ -606,32 +609,23 @@ impl WalletContract {
         STORAGE_SCHEMA_VERSION
     }
 
-    /// Sets the protocol fee configuration. Admin only.
-    /// basis_points must be <= 1000 (10% max); fails with InvalidFeeConfig otherwise.
-    pub fn set_fee_config(env: Env, caller: Address, recipient: Address, basis_points: u32) {
+    /// Trips or clears the circuit breaker. Admin only.
+    /// When active, propose_withdrawal and execute both fail with CircuitBreakerActive.
+    pub fn set_circuit_breaker(env: Env, caller: Address, active: bool) {
         require_admin(&env, &caller);
-        if basis_points > 1000 {
-            fail(&env, WalletError::InvalidFeeConfig);
-        }
-        env.storage().instance().set(&DataKey::FeeRecipient, &recipient);
-        env.storage().instance().set(&DataKey::FeeBasisPoints, &basis_points);
-        FeeConfigUpdated {
-            event_type: Symbol::new(&env, "wallet_fee_config_updated"),
+        env.storage().instance().set(&DataKey::CircuitBreaker, &active);
+        CircuitBreakerTripped {
+            event_type: Symbol::new(&env, "wallet_circuit_breaker"),
             schema_version: 1,
-            recipient,
-            basis_points,
+            tripped_by: caller,
+            active,
         }
         .publish(&env);
     }
 
-    /// Returns the current fee config (recipient, basis_points), or None if not set.
-    pub fn fee_config(env: Env) -> Option<(Address, u32)> {
-        let recipient: Option<Address> = env.storage().instance().get(&DataKey::FeeRecipient);
-        let bps: Option<u32> = env.storage().instance().get(&DataKey::FeeBasisPoints);
-        match (recipient, bps) {
-            (Some(r), Some(b)) => Some((r, b)),
-            _ => None,
-        }
+    /// Returns true if the circuit breaker is active.
+    pub fn circuit_breaker_active(env: Env) -> bool {
+        env.storage().instance().get(&DataKey::CircuitBreaker).unwrap_or(false)
     }
 }
 
