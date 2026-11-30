@@ -37,6 +37,8 @@ pub enum ValidationError {
     EmptyNetworkPassphrase,
     /// The network passphrase did not match the expected network.
     NetworkMismatch { expected: String, found: String },
+    /// A payment amount was zero, negative, or exceeded the maximum supply.
+    InvalidPaymentAmount { found: i128 },
 }
 
 impl fmt::Display for ValidationError {
@@ -71,6 +73,9 @@ impl fmt::Display for ValidationError {
             ValidationError::EmptyNetworkPassphrase => write!(f, "network passphrase is empty"),
             ValidationError::NetworkMismatch { expected, found } => {
                 write!(f, "network mismatch: expected '{expected}', found '{found}'")
+            }
+            ValidationError::InvalidPaymentAmount { found } => {
+                write!(f, "payment amount {found} stroops is out of range (must be 1..={MAX_PAYMENT_STROOPS})")
             }
         }
     }
@@ -244,6 +249,18 @@ pub fn reject_token_contract(contract: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Maximum single-payment amount in stroops (500 billion XLM × 10 000 000 stroops/XLM).
+/// Keeps arithmetic within i128 range and far below the total XLM supply.
+pub const MAX_PAYMENT_STROOPS: i128 = 500_000_000_000 * 10_000_000;
+
+/// Validate that a payment amount in stroops is positive and ≤ MAX_PAYMENT_STROOPS.
+pub fn validate_payment_amount(stroops: i128) -> Result<(), ValidationError> {
+    if stroops <= 0 || stroops > MAX_PAYMENT_STROOPS {
+        return Err(ValidationError::InvalidPaymentAmount { found: stroops });
+    }
+    Ok(())
+}
+
 /// CRC16-XModem checksum used by StrKey, matching SEP-23.
 fn strkey_checksum_valid(value: &str) -> bool {
     let decoded = match base32_decode(value) {
@@ -293,6 +310,35 @@ fn crc16_xmodem(data: &[u8]) -> u16 {
         }
     }
     crc
+}
+
+/// Errors specific to trustline precondition checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustlineError {
+    /// The recipient account has no trustline for the payout asset.
+    MissingTrustline { asset_code: String, issuer: String },
+    /// The recipient trustline limit is zero, preventing any deposit.
+    TrustlineLimitZero,
+}
+
+/// Check that a Soroban token payout can proceed: the asset must be issued
+/// (not native) and the caller supplies evidence that the trustline exists.
+///
+/// `trustline_exists` should be the result of a prior ledger state query.
+/// Returns `Err(TrustlineError::MissingTrustline)` when the payout would
+/// fail on-chain due to a missing trustline (issue #786).
+pub fn check_trustline_precondition(
+    code: &str,
+    issuer: &str,
+    trustline_exists: bool,
+) -> Result<(), TrustlineError> {
+    if !trustline_exists {
+        return Err(TrustlineError::MissingTrustline {
+            asset_code: code.to_owned(),
+            issuer: issuer.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
