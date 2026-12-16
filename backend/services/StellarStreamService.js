@@ -32,6 +32,7 @@ export class StellarStreamService {
     log = logger,
     refreshIntervalMs = ACCOUNT_REFRESH_MS,
     accountsProvider = null,
+    ledgerGapThreshold = Number(process.env.STELLAR_LEDGER_GAP_ALERT_THRESHOLD) || 100,
   } = {}) {
     this.server = server || new Horizon.Server(horizonUrl);
     this.db = database;
@@ -40,6 +41,7 @@ export class StellarStreamService {
     this.log = log;
     this.refreshIntervalMs = refreshIntervalMs;
     this.accountsProvider = accountsProvider;
+    this.ledgerGapThreshold = ledgerGapThreshold;
     this.streams = new Map();
     this.running = false;
     this.refreshTimer = null;
@@ -178,6 +180,23 @@ export class StellarStreamService {
     if (payment.type !== "payment" || payment.to !== stream.address) return;
 
     try {
+      const currentLedger = Number(payment.ledger_attr);
+      if (Number.isFinite(currentLedger) && currentLedger > 0) {
+        if (
+          typeof stream.lastLedger === "number" &&
+          currentLedger - stream.lastLedger > this.ledgerGapThreshold
+        ) {
+          this.log.warn("Stellar ledger gap exceeded threshold", {
+            address: stream.address,
+            previousLedger: stream.lastLedger,
+            currentLedger,
+            gap: currentLedger - stream.lastLedger,
+            threshold: this.ledgerGapThreshold,
+          });
+        }
+        stream.lastLedger = currentLedger;
+      }
+
       const transaction = await this.recordIncomingPayment(stream, payment);
       // A duplicate is a replay after a restart. It must advance the cursor,
       // but it must never cause a second balance credit or webhook delivery.
