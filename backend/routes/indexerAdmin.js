@@ -1,6 +1,7 @@
 import express from "express";
 import { getIndexerStatus, resetIndexerBlock } from "../controllers/indexerAdminController.js";
-import { requireAdmin } from "../middleware/auth.js";
+import { authenticate, requireAdmin } from "../middleware/auth.js";
+import { requirePermission, PERMISSIONS } from "../middleware/permissions.js";
 
 const router = express.Router();
 
@@ -44,7 +45,7 @@ const router = express.Router();
  *       401:
  *         description: Unauthorized
  */
-router.get("/status", getIndexerStatus);
+router.get("/status", authenticate, requireAdmin, getIndexerStatus);
 
 /**
  * @swagger
@@ -68,6 +69,6 @@ router.get("/status", getIndexerStatus);
  *       400:
  *         description: Invalid chain
  */
-router.post("/reset/:chain", resetIndexerBlock);
+router.post("/reset/:chain", authenticate, requirePermission(PERMISSIONS.INDEXER_RESET), resetIndexerBlock);
 
 export default router;
