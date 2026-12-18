@@ -32,6 +32,7 @@ import supportTicketRoutes from "./supportTickets.js";
 import indexerAdminRoutes from "./indexerAdmin.js";
 import referralRoutes from "./referrals.js";
 import circuitBreakerRoutes from "./circuitBreaker.js";
+import adminSecurityRoutes from "./adminSecurity.js";
 import billRoutes from "./bills.js";
 import { versionHeaders, CURRENT_VERSION, DEPRECATIONS } from "../middleware/apiVersion.js";
 
@@ -71,6 +72,7 @@ const registerRoutes = (router) => {
   router.use("/support-tickets", supportTicketRoutes);
   router.use("/referrals", referralRoutes);
   router.use("/circuit-breaker", circuitBreakerRoutes);
+  router.use("/admin/security", adminSecurityRoutes);
   router.use("/bills", billRoutes);
 };
 
