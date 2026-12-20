@@ -5,6 +5,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import PublicRoute from "./components/PublicRoute";
 import LoadingSpinner from "./components/LoadingSpinner";
 import { useWebSocket } from "./hooks/useWebSocket";
+import ConnectionStatusBanner from "./components/ConnectionStatusBanner";
 import { Toaster } from "react-hot-toast";
 
 // Layout
@@ -41,7 +42,12 @@ import { apiClient } from "./utils/api";
 // Private app layout with auth guard
 const PrivateLayout: React.FC = () => {
   const { user, isLoading } = useAuth();
-  const { isConnected } = useWebSocket("ws://localhost:3001", user?.id);
+  const socketUrl =
+    import.meta.env.VITE_WS_URL ||
+    new URL(
+      import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api",
+    ).origin;
+  const { connectionState } = useWebSocket(socketUrl, user?.id);
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
 
@@ -90,14 +96,7 @@ const PrivateLayout: React.FC = () => {
         <Header isAdmin={isAdmin} onMenuClick={() => setSidebarOpen(true)} />
 
         <main className="flex-1 overflow-y-auto mt-[80px] z-0">
-          {isConnected && (
-            <div className="bg-emerald-50 border-b border-emerald-200 px-4 lg:px-6 py-2">
-              <div className="flex items-center space-x-2 text-sm text-emerald-700">
-                <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
-                <span>Live updates connected</span>
-              </div>
-            </div>
-          )}
+          <ConnectionStatusBanner connectionState={connectionState} />
           <div className="p-4 lg:p-6">
             <Outlet />
           </div>
