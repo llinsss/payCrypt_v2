@@ -1,122 +1,201 @@
-# Rust SDK
+# Tagged Rust SDK
 
-Typed Rust SDK for building, signing, and submitting Soroban transactions.
+Rust client for integrating with the Tagged protocol on Soroban. The SDK
+provides a small, dependency-light client that submits operations to Soroban
+and exposes an idempotent, retry-aware submission path.
 
-## Offline signing
+Retries are only ever performed for operations that are safe to repeat
+(submission and status polling). Signed operations are never replayed and
+payments are never duplicated.
 
-The SDK supports fully offline signing: a transaction can be built and signed
-without any network access, then serialized and submitted later. This is useful
-for air-gapped signers, hardware wallets, and multi-party approval flows.
+## Installation
 
-### Building and signing offline
+Add the SDK to your `Cargo.toml`:
 
-```rust
-use soroban_sdk::{Env, Transaction, SigningKey};
-
-// Build a transaction envelope without touching the network.
-let env = Env::default();
-let tx = Transaction::builder()
-    .source_account(&source)
-    .fee(100)
-    .sequence_number(seq)
-    .operation(op)
-    .build()?;
-
-// Sign with a local key. No RPC client is required.
-let signed = tx.sign(&SigningKey::from_secret(secret))?;
-
-// Serialize to XDR for transport or storage.
-let xdr = signed.to_xdr()?;
+```toml
+[dependencies]
+tagged-sdk = { path = "sdk/rust" }
 ```
 
-### Verifying a signed transaction
+Or, when published, from crates.io:
 
-```rust
-let signed = Transaction::from_xdr(&xdr)?;
-
-// Deterministic validation: signature, sequence, and fee bounds.
-signed.verify()?;
+```toml
+[dependencies]
+tagged-sdk = "0.1"
 ```
 
-### Cancellation
-
-Signing operations accept a cancellation token so long-running or
-user-initiated flows can be aborted deterministically:
+## Quick start
 
 ```rust
-use soroban_sdk::CancellationToken;
+use tagged_sdk::{ContractErrorCode, RetryPolicy, SorobanError, TxStatus};
 
-let token = CancellationToken::new();
-let signed = tx.sign_with_cancellation(&key, &token)?;
-// token.cancel() from another task aborts the operation.
-```
+fn main() {
+    // Decode a raw contract error code returned by the payment contract.
+    let code = ContractErrorCode::from_code(4);
+    assert_eq!(code, ContractErrorCode::PaymentNotFound);
+    assert_eq!(code.code(), 4);
 
-### Error classification
+    // Configure a retry policy for transient failures.
+    let policy = RetryPolicy::default();
+    assert_eq!(policy.max_attempts, 3);
+    assert_eq!(policy.delay_for_attempt(0), 100);
 
-All fallible operations return a typed `SigningError` so callers can react
-programmatically instead of matching on strings:
+    // Only transient errors are retryable.
+    assert!(RetryPolicy::is_error_retryable(&SorobanError::Timeout));
+    assert!(!RetryPolicy::is_error_retryable(&SorobanError::InvalidTransaction));
 
-| Variant | Meaning |
-| --- | --- |
-| `SigningError::Unauthorized` | Missing or invalid signing key / signature. |
-| `SigningError::Replay` | Sequence number already used or stale. |
-| `SigningError::Malformed` | Invalid XDR or malformed transaction input. |
-| `SigningError::Transport` | Network/RPC failure during submission. |
-| `SigningError::Cancelled` | Operation aborted via cancellation token. |
-
-```rust
-match tx.sign(&key) {
-    Ok(signed) => submit(signed),
-    Err(SigningError::Unauthorized) => request_credentials(),
-    Err(SigningError::Replay) => refresh_sequence(),
-    Err(SigningError::Cancelled) => log::info!("signing cancelled"),
-    Err(e) => return Err(e.into()),
+    // Pending transactions are safe to poll again.
+    assert!(RetryPolicy::is_status_retryable(TxStatus::Pending));
 }
 ```
 
-## Contract error decoding
+## Public types
 
-Contract rejections surface as `SorobanError::ContractError(ContractErrorCode)`.
-The numeric code emitted by the payment contract is decoded with
-`ContractErrorCode::from_code(u32)`:
+### `SorobanError`
 
-| Code | Variant | Code | Variant |
-| --- | --- | --- | --- |
-| 1 | `AlreadyInitialized` | 8 | `AlreadyCancelled` |
-| 2 | `NotInitialized` | 9 | `AlreadyRefunded` |
-| 3 | `Unauthorized` | 10 | `RefundExceedsFunds` |
-| 4 | `PaymentNotFound` | 11 | `DuplicateOperation` |
-| 5 | `InvalidStatus` | 12 | `InvalidExpiry` |
-| 6 | `InvalidAmount` | 13 | `PaymentNotExpired` |
-| 7 | `PaymentExpired` | other | `Unknown(u32)` |
+Errors surfaced by the Soroban client.
 
-- Decoding never fails. A code this client version does not know decodes to
-  `Unknown(u32)` with its raw value preserved, so newer contract versions can add
-  codes without breaking existing clients. Use `code()` to recover the number.
-- Contract errors are never retried: `RetryPolicy::is_error_retryable` returns
-  `false` for every `ContractError` variant.
-- Existing codes are stable; a code is never renumbered or reused.
+| Variant | Meaning | Retryable |
+| --- | --- | --- |
+| `Timeout` | The request timed out before a response was received. | Yes |
+| `Unavailable` | The node is temporarily unavailable / overloaded. | Yes |
+| `InvalidTransaction` | The transaction was rejected because it is malformed. | No |
+| `TransactionFailed` | The transaction was rejected by the network (e.g. bad sequence). | No |
+| `ContractError(ContractErrorCode)` | The operation was rejected by the contract with the decoded error code. | No |
+| `InsufficientFunds` | The account does not have enough funds. | No |
+| `Other(String)` | Any other, non-retryable error. | No |
 
-## Testing
+### `ContractErrorCode`
 
-Tests cover success, boundary, unauthorized, replay, and failure paths:
+Typed view of the numeric error codes returned by the payment contract
+(see `contracts/payment/src/error.rs`). Codes are decoded with
+`ContractErrorCode::from_code`. A code this client does not know yet decodes to
+`ContractErrorCode::Unknown` and keeps its raw value, so newer contracts can add
+codes without breaking existing clients.
 
-- Unit tests for build/sign/serialize/verify round-trips.
-- Property tests asserting deterministic serialization and validation.
-- Local-network tests exercising submission and replay rejection.
+| Code | Variant |
+| --- | --- |
+| 1 | `AlreadyInitialized` |
+| 2 | `NotInitialized` |
+| 3 | `Unauthorized` |
+| 4 | `PaymentNotFound` |
+| 5 | `InvalidStatus` |
+| 6 | `InvalidAmount` |
+| 7 | `PaymentExpired` |
+| 8 | `AlreadyCancelled` |
+| 9 | `AlreadyRefunded` |
+| 10 | `RefundExceedsFunds` |
+| 11 | `DuplicateOperation` |
+| 12 | `InvalidExpiry` |
+| 13 | `PaymentNotExpired` |
+| other | `Unknown(u32)` |
 
-```sh
-cargo test -p soroban-sdk
+### `TxStatus`
+
+Status of a submitted transaction as reported by the network.
+
+- `NotFound` — not seen yet; safe to poll again.
+- `Pending` — pending; safe to poll again.
+- `Success` — terminal.
+- `Failed` — terminal.
+
+### `OperationKind`
+
+Kind of operation being performed. Only `Submit` and `Status` are considered
+safe to retry; signed operations must never be replayed.
+
+### `RetryPolicy`
+
+Retry policy derived from Soroban error categories and transaction status.
+
+- `max_attempts: u32` — maximum number of attempts (including the first).
+- `base_delay_ms: u64` — base delay in milliseconds for exponential backoff.
+
+### `OperationRecord`
+
+A record of an operation that has been submitted, used to guarantee
+idempotency across retries and duplicate client calls.
+
+## Usage examples
+
+### Resolve tag → build payment → sign → submit
+
+```rust
+use tagged_sdk::{OperationKind, RetryPolicy, SorobanError, TxStatus};
+
+/// Resolve a tag to its on-chain address.
+fn resolve_tag(tag: &str) -> Result<String, SorobanError> {
+    if tag.is_empty() {
+        return Err(SorobanError::Other("empty tag".into()));
+    }
+    Ok(format!("GADDRESS_{tag}"))
+}
+
+/// Build a payment operation for the resolved recipient.
+fn build_payment(recipient: &str, amount: u64) -> Result<(String, u64), SorobanError> {
+    if amount == 0 {
+        return Err(SorobanError::InvalidTransaction);
+    }
+    Ok((recipient.to_string(), amount))
+}
+
+/// Sign the payment operation. Signed operations are never replayed.
+fn sign_payment(payment: &(String, u64)) -> Result<String, SorobanError> {
+    Ok(format!("signed:{}:{}", payment.0, payment.1))
+}
+
+/// Submit the signed operation, retrying only transient failures.
+fn submit(signed: &str, policy: &RetryPolicy) -> Result<TxStatus, SorobanError> {
+    assert!(RetryPolicy::is_operation_retryable(OperationKind::Submit));
+    let mut attempt = 0;
+    loop {
+        // In a real client this would call the Soroban RPC endpoint.
+        let result: Result<TxStatus, SorobanError> = Ok(TxStatus::Success);
+        match result {
+            Ok(status) => return Ok(status),
+            Err(err) if RetryPolicy::is_error_retryable(&err) && attempt + 1 < policy.max_attempts => {
+                let _delay = policy.delay_for_attempt(attempt);
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn main() {
+    let policy = RetryPolicy::default();
+    let recipient = resolve_tag("alice").expect("tag should resolve");
+    let payment = build_payment(&recipient, 1_000).expect("payment should build");
+    let signed = sign_payment(&payment).expect("payment should sign");
+    let status = submit(&signed, &policy).expect("submission should succeed");
+    assert_eq!(status, TxStatus::Success);
+}
 ```
 
-## Migration, indexing, monitoring, and rollback
+### Handling contract errors
 
-- **Migration**: existing callers using the untyped signing helpers should
-  migrate to the typed `Transaction` builder and `SigningError` variants.
-  Behavior is unchanged for successful paths.
-- **Indexing**: signed XDR envelopes are stable and can be indexed by
-  transaction hash; the serialization format is deterministic.
-- **Monitoring**: emit metrics on each `SigningError` variant to distinguish
-  unauthorized, replay, and transport failures in production.
-- **Rollback**: the typed API is additive; reverting to the previous release
-  restores the untyped helpers without data migration.
+```rust
+use tagged_sdk::{ContractErrorCode, SorobanError};
+
+let err = SorobanError::ContractError(ContractErrorCode::from_code(7));
+assert_eq!(err.to_string(), "contract error: PaymentExpired (7)");
+
+// Unknown codes are preserved for forward compatibility.
+let unknown = ContractErrorCode::from_code(99);
+assert_eq!(unknown, ContractErrorCode::Unknown(99));
+assert_eq!(unknown.code(), 99);
+```
+
+## Documentation
+
+Generate the API documentation locally with:
+
+```sh
+cargo doc --open
+```
+
+Doc tests are run as part of the test suite:
+
+```sh
+cargo test --doc
+```
