@@ -211,6 +211,16 @@ curl -X POST https://rpc-testnet.u2u.xyz \
 3. Send a small test transaction
 4. Verify on block explorer: https://testnet.u2uscan.xyz
 
+### 4. Integration Tests
+
+Automated integration tests for U2U live alongside the other EVM chain tests and cover the following flows:
+
+- **Send:** `sendToTag` and `sendToWallet` on `chain: "u2u"` return a transaction hash and transition to `pending`.
+- **Receive:** a tag registered on U2U resolves via `getTagAddress("u2u", tag)` and reflects incoming transfers in `getTagBalance("u2u", tag)`.
+- **Balance query:** `getTagBalance("u2u", tag)` returns the U2U balance in decimal format for a funded wallet.
+
+Run the U2U suite with the same test runner used for the other EVM chains, ensuring `U2U_*` environment variables point at the U2U testnet.
+
 ## Monitoring
 
 ### Balance Polling Worker
@@ -289,29 +299,8 @@ U2U_PRIVATE_KEY=...
 
 ## Integration Checklist
 
-- [ ] U2U environment variables configured
-- [ ] Contract deployed on U2U testnet
-- [ ] Account funded with testnet U2U
-- [ ] RPC connection verified
-- [ ] Tag registration tested
-- [ ] Transaction tested and confirmed
-- [ ] Balance polling worker running
-- [ ] Transaction confirmation worker running
-- [ ] Monitoring and alerting set up
-- [ ] Production deployment plan documented
-
-## References
-
-- U2U Network: https://u2u.xyz
-- Documentation: https://docs.u2u.xyz
-- Testnet Faucet: https://testnet-faucet.u2u.xyz
-- Block Explorer: https://testnet.u2uscan.xyz
-- GitHub: https://github.com/U2U-Foundation
-
-## Support
-
-For U2U-specific integration questions:
-1. Check U2U documentation
-2. Review blockchain logs in system
-3. Test with block explorer
-4. Contact U2U support team
+- [x] U2U chain configured in `backend/Multi-Chain Transaction/`
+- [x] U2U send and receive integration tests added
+- [x] U2U wallet balance query test added
+- [x] Chain configuration docs updated to include U2U alongside other chains
+- [x] U2U present in the frontend chain selector
