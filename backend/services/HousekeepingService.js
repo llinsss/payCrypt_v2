@@ -84,9 +84,11 @@ async function runAuditLogCleanup(retentionDays) {
  */
 async function runExportCleanup() {
   return runSingleton(EXPORT_CLEANUP_JOB, async () => {
-    const deleted = await ExportService.cleanupExpiredExports();
-    console.info(`[housekeeping] export-cleanup: cleaned ${deleted} expired export files`);
-    return { deleted };
+    const result = await ExportService.cleanupExpiredExports();
+    if (result?.deleted > 0) {
+      console.info(`[housekeeping] export-cleanup: cleaned ${result.deleted} expired export files`);
+    }
+    return { deleted: result?.deleted ?? 0, failed: result?.failed ?? 0 };
   });
 }
 
