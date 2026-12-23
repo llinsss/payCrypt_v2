@@ -22,7 +22,7 @@
     "bignumber.js": "^9.3.1",
     "cloudinary": "^2.8.0",
     "dayjs": "^1.11.18",
-    "lucide-react": "^0.344.0",
+    "lucide-react": "^1.94.0",
     "luxon": "^3.7.2",
     "nodemailer": "^7.0.9",
     "pino": "^10.1.0",
