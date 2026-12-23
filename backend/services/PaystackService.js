@@ -6,7 +6,7 @@ import CircuitBreakerService from './CircuitBreakerService.js';
 class PaystackService {
   constructor() {
     this.secretKey = process.env.PAYSTACK_SECRET_KEY;
-    this.baseUrl = 'https://api.paystack.co';
+    this.baseUrl = process.env.PAYSTACK_BASE_URL || 'https://api.paystack.co';
     this.axios = axios.create({
       baseURL: this.baseUrl,
       headers: {
