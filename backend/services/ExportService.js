@@ -6,22 +6,25 @@ import { generatePdf } from "./PdfGenerator.js";
 import { signToken, verifyToken } from "../config/jwt.js";
 import fs from "fs";
 import path from "path";
-import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
 import { sendTemplatedEmail } from "./external/smtp.js";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { getExportStoragePath } from "../utils/exportStorage.js";
 
 const EXPORT_THRESHOLD = 1000;
+export const MAX_EXPORT_RECORDS = 10000;
 const EXPORT_EXPIRY_HOURS = 24;
 const DOWNLOAD_TOKEN_EXPIRY = "24h";
 
-function getExportStoragePath() {
-  const base = process.env.EXPORT_STORAGE_PATH || path.join(__dirname, "../storage/exports");
-  if (!fs.existsSync(base)) {
-    fs.mkdirSync(base, { recursive: true });
-  }
-  return base;
+/**
+ * Loads at most MAX_EXPORT_RECORDS + 1 rows so memory use is bounded and an
+ * over-limit request can be detected without loading the whole result set.
+ */
+async function fetchExportRows(userId, filters) {
+  return await Transaction.getForExport(userId, { ...filters, limit: MAX_EXPORT_RECORDS + 1 });
+}
+
+function exceedsExportLimit(transactions) {
+  return transactions.length > MAX_EXPORT_RECORDS;
 }
 
 async function buildDownloadUrl(exportId, userId) {
@@ -41,7 +44,16 @@ export default {
     }
 
     const fmt = format.toLowerCase();
-    const transactions = await Transaction.getForExport(userId, filters);
+    const transactions = await fetchExportRows(userId, filters);
+
+    if (exceedsExportLimit(transactions)) {
+      return {
+        statusCode: 422,
+        body: {
+          error: `Export exceeds the maximum of ${MAX_EXPORT_RECORDS} records. Narrow the date range or filters and try again.`,
+        },
+      };
+    }
 
     if (transactions.length > EXPORT_THRESHOLD) {
       const { exportQueue } = await import("../queues/exportQueue.js");
@@ -158,7 +170,10 @@ export default {
 
   async processQueuedExport(job) {
     const { userId, format, filters } = job.data;
-    const transactions = await Transaction.getForExport(userId, filters);
+    const transactions = await fetchExportRows(userId, filters);
+    if (exceedsExportLimit(transactions)) {
+      throw new Error(`Export exceeds the maximum of ${MAX_EXPORT_RECORDS} records`);
+    }
 
     const metadata = {
       from: filters.from,

@@ -24,23 +24,39 @@ const messageData = (payload: unknown): Record<string, unknown> => {
   return record;
 };
 
+type ConnectionState = 'disconnected' | 'connecting' | 'connected';
+
+function isWebSocketMessage(value: unknown): value is WebSocketMessage {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    (candidate.type === 'balance_update' || candidate.type === 'transaction_update' || candidate.type === 'system_alert') &&
+    typeof candidate.timestamp === 'string' &&
+    !!candidate.data &&
+    typeof candidate.data === 'object' &&
+    !Array.isArray(candidate.data)
+  );
+}
+
 export const useWebSocket = (url: string, userId?: string) => {
-  const [connectionState, setConnectionState] =
-    useState<WebSocketConnectionState>("disconnected");
+  const [isConnected, setIsConnected] = useState(false);
+  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
   const [messages, setMessages] = useState<WebSocketMessage[]>([]);
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
     if (!userId) {
       setConnectionState("disconnected");
-      return;
+      setIsConnected(false);
+      return undefined;
     }
 
     const token = localStorage.getItem("auth_token");
     setConnectionState("connecting");
 
-    const socket = io(url, {
-      auth: { token },
+    const socket = io(url.replace(/^ws/, "http"), {
+      auth: { token, userId },
+      transports: ["websocket"],
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: RECONNECT_DELAY_MS,
@@ -67,11 +83,15 @@ export const useWebSocket = (url: string, userId?: string) => {
       setMessages((previous) => [...previous.slice(-9), message]);
     };
 
-    const onConnect = () => setConnectionState("connected");
+    const onConnect = () => {
+      setConnectionState("connected");
+      setIsConnected(true);
+    };
     const onDisconnect = (reason: string) => {
       setConnectionState(
         reason === "io client disconnect" ? "disconnected" : "reconnecting",
       );
+      setIsConnected(false);
     };
     const onReconnectAttempt = () => setConnectionState("reconnecting");
     const onConnectError = () => setConnectionState("reconnecting");
@@ -79,6 +99,10 @@ export const useWebSocket = (url: string, userId?: string) => {
       addMessage("transaction_update", payload);
     const onBalanceUpdate = (payload: unknown) =>
       addMessage("balance_update", payload);
+    const handleMessage = (message: unknown) => {
+      if (!isWebSocketMessage(message)) return;
+      setMessages((previous) => [...previous.slice(-9), message]);
+    };
 
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
@@ -88,6 +112,8 @@ export const useWebSocket = (url: string, userId?: string) => {
     socket.on("transaction_update", onTransactionUpdate);
     socket.on("balance_updated", onBalanceUpdate);
     socket.on("balance_update", onBalanceUpdate);
+    socket.on("message", handleMessage);
+    socket.on("websocket_message", handleMessage);
 
     return () => {
       socket.off("connect", onConnect);
@@ -98,18 +124,21 @@ export const useWebSocket = (url: string, userId?: string) => {
       socket.off("transaction_update", onTransactionUpdate);
       socket.off("balance_updated", onBalanceUpdate);
       socket.off("balance_update", onBalanceUpdate);
+      socket.off("message", handleMessage);
+      socket.off("websocket_message", handleMessage);
       socket.disconnect();
       if (socketRef.current === socket) {
         socketRef.current = null;
       }
+      setConnectionState("disconnected");
+      setIsConnected(false);
     };
   }, [url, userId]);
 
   const sendMessage = (message: unknown) => {
-    const socket = socketRef.current;
-    if (socket?.connected) {
-      socket.emit("message", message);
-    }
+    if (!socketRef.current?.connected) return false;
+    socketRef.current.emit('message', message);
+    return true;
   };
 
   return {
@@ -118,5 +147,8 @@ export const useWebSocket = (url: string, userId?: string) => {
     connectionState,
     messages,
     sendMessage,
+    if (!socketRef.current?.connected) return false;
+    socketRef.current.emit('message', message);
+    return true;
   };
 };

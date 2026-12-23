@@ -4,11 +4,13 @@ import queueConfig from "./index.js";
 import ExportService from "../services/ExportService.js";
 import NotificationService from "../services/NotificationService.js";
 import attachRedisErrorAlert from "../utils/bullmqAlerts.js";
+import { attachQueueDepthAlert } from "./queueDefaults.js";
 
 export const exportQueue = queueConfig
   ? new Queue("export", queueConfig)
   : null;
 attachRedisErrorAlert(exportQueue, "export-queue");
+attachQueueDepthAlert(exportQueue, "export-queue");
 
 if (exportQueue) {
   exportQueue.on("waiting", (job) =>
@@ -88,7 +90,7 @@ async function sendExportNotification(email, format, downloadUrl, recordCount) {
   try {
     const user = await db("users").where({ email }).first();
     if (!user) {
-      logger.warn(`User not found for email: ${email}`);
+      logger.warn("Export notification skipped: no user matches the recipient address");
       return false;
     }
 

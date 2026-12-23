@@ -14,9 +14,11 @@ import mongoSanitize from "express-mongo-sanitize";
 import indexRoutes from "./routes/index.js";
 import { getDeploymentStatus } from "./services/deploymentValidator.js";
 import generalRoutes from "./routes/general.js";
+import { getLiveness } from "./controllers/healthController.js";
 import bullBoardRouter from "./bullboard.js";
 import swaggerJsdoc from "swagger-jsdoc";
 import swaggerUi from "swagger-ui-express";
+import { buildSwaggerServers } from "./config/swagger.js";
 
 import {
   SIX_HOURS,
@@ -30,7 +32,7 @@ import { versionDetection } from "./middleware/apiVersion.js";
 import { correlationId } from "./middleware/correlationId.js";
 import { requestLogger } from "./middleware/requestLogger.js";
 import logger, { stream } from "./utils/logger.js";
-import { sanitizeBody as sanitizeSensitiveBody } from "./utils/redactor.js";
+import { sanitizeBody as sanitizeSensitiveBody, sanitizeUrl } from "./utils/redactor.js";
 import {
   sanitizeRequest,
   detectSqlInjection,
@@ -48,15 +50,6 @@ dotenv.config();
 const app = express();
 
 initSentry();
-
-// Custom Sentry Middleware to attach context
-app.use((req, res, next) => {
-  // Try to use Sentry's newer IsolationScope if available, otherwise just use setContext safely.
-  // Actually, Express requests run in their own async context in Node, so we can do this:
-  Sentry.setContext("request_body", sanitizeSensitiveBody(req.body || {}));
-  Sentry.setContext("request_query", sanitizeSensitiveBody(req.query || {}));
-  next();
-});
 
 // ===== SECURITY MIDDLEWARE =====
 
@@ -173,6 +166,21 @@ app.use(detectSqlInjection);
 // Sanitize all request inputs
 app.use(sanitizeRequest);
 
+// Sentry request context — runs AFTER body parsing and sanitization so
+// req.body is populated and secrets are already redacted.
+app.use((req, res, next) => {
+  Sentry.withIsolationScope((scope) => {
+    scope.setContext("request_body", sanitizeSensitiveBody(req.body || {}));
+    scope.setContext("request_query", sanitizeSensitiveBody(req.query || {}));
+    // No client IP here: it is personal data and is not needed for error triage.
+    scope.setContext("request_meta", {
+      method: req.method,
+      url: sanitizeUrl(req.originalUrl),
+    });
+    next();
+  });
+});
+
 // Logging (only in development)
 if (process.env.NODE_ENV === "development") {
   app.use(morgan("dev", { stream }));
@@ -206,22 +214,23 @@ app.get("/", (req, res) => {
   });
 });
 
-// Health check endpoint (no rate limiting)
-app.get("/health", async (req, res) => {
-  const timestamp = new Date().toISOString();
-  let deploymentChecks = {};
-  try {
-    deploymentChecks = await getDeploymentStatus();
-  } catch (err) {
-    deploymentChecks = { error: err.message };
-  }
+// Liveness probe (no rate limiting): confirms only that this process is up
+// and the event loop is responsive. It deliberately performs NO dependency
+// checks (DB/Redis/Stellar) — a slow or down dependency must never cause an
+// orchestrator to kill/restart an otherwise-healthy process.
+//
+// This is the unversioned/root alias of GET /api/health/live, kept for
+// load balancers and container orchestrators that expect a liveness probe
+// at the conventional root path. For readiness (safe to receive traffic)
+// use GET /api/health/ready; for a full dependency status report use
+// GET /api/health. See backend/docs/OBSERVABILITY.md for the full contract.
+app.get("/health", getLiveness);
 
-  res.status(200).json({
-    status: "ok",
-    timestamp,
-    checks: {
-      deployments: deploymentChecks,
-    },
+// Test route for user verification of Sentry. Never expose this deliberately
+// failing endpoint to production traffic.
+if (process.env.NODE_ENV !== "production") {
+  app.get("/test-error", (req, res) => {
+    throw new Error("Sentry Test Error manually triggered");
   });
 });
 
@@ -270,24 +279,58 @@ const swaggerOptions = {
         "**Getting Started:** See the [Getting Started guide](https://taggedpay.xyz/docs/api/getting-started) for a complete walkthrough: " +
         "register → get JWT → create wallet → send payment.",
     },
-    servers: [
-      {
-        url: `http://localhost:${process.env.PORT || 5002}/api/v2`,
-        description: "Current version (v2)",
+    servers: buildSwaggerServers(),
+    paths: {
+      "/graphql": {
+        post: {
+          tags: ["GraphQL"],
+          summary: "Execute a GraphQL query",
+          description:
+            "Read-only GraphQL endpoint for the authenticated user's profile and transactions. " +
+            "Schema, examples and limits are documented in `backend/graphql/README.md`.\n\n" +
+            "**Rate limiting:** at most 100 requests per 60 seconds per client IP. Exceeding this returns HTTP `429` " +
+            "with `{\"error\": \"Too many requests\"}`. The app-wide API limit (1000 requests per hour) also applies.\n\n" +
+            "**Query limits:** maximum depth 7 and maximum complexity 100 (total field selections). " +
+            "Violations return a GraphQL error with HTTP `200`.\n\n" +
+            "**Introspection:** disabled when `NODE_ENV=production`.",
+          security: [{ bearerAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["query"],
+                  properties: {
+                    query: { type: "string", example: "query { me { id email } }" },
+                    variables: { type: "object", additionalProperties: true },
+                    operationName: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            200: {
+              description: "GraphQL response containing `data` and/or `errors`.",
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { data: { type: "object" }, errors: { type: "array", items: { type: "object" } } } },
+                },
+              },
+            },
+            429: {
+              description: "Rate limit exceeded for this client IP (100 requests per 60 seconds).",
+              content: {
+                "application/json": {
+                  schema: { type: "object", properties: { error: { type: "string", example: "Too many requests" } } },
+                },
+              },
+            },
+          },
+        },
       },
-      {
-        url: `http://localhost:${process.env.PORT || 5002}/api/v1`,
-        description: "Deprecated version (v1)",
-      },
-      {
-        url: `http://localhost:${process.env.PORT || 5002}`,
-        description: "Development Server (unversioned root)",
-      },
-      {
-        url: "https://taggedpay.xyz/api/v2",
-        description: "Production (v2)",
-      },
-    ],
+    },
     components: {
       securitySchemes: {
         bearerAuth: {

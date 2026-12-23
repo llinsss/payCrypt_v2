@@ -2,10 +2,9 @@ import db from "../config/database.js";
 import { createUserRateLimiter, createTierRateLimiter } from "../config/rateLimiting.js";
 import * as Sentry from "@sentry/node";
 import { verifyToken } from "../config/jwt.js";
-import { authenticateApiKey } from "./apiKeyAuth.js";
+import { ACCESS_COOKIE } from "../utils/authCookies.js";
 
-/** Roles permitted to access admin operations. */
-export const ADMIN_ROLES = ['admin', 'super_admin'];
+const ADMIN_ROLES = ["admin", "super_admin"];
 
 export const requireAdmin = (req, res, next) => {
   if (!ADMIN_ROLES.includes(req.user?.role)) {
@@ -26,17 +25,26 @@ export const requireSuperAdmin = (req, res, next) => {
 
 export const authenticate = async (req, res, next) => {
   try {
-    const token = req.headers.authorization?.split(" ")[1];
+    const bearerToken = req.headers.authorization?.split(" ")[1];
+    const token = bearerToken || req.cookies?.[ACCESS_COOKIE];
+
     if (!token) {
       return res.status(401).json({ error: "Access token required" });
     }
     const decoded = verifyToken(token);
+    if (!bearerToken && decoded.sessionId) {
+      const session = await db("auth_sessions").where({ id: decoded.sessionId, user_id: decoded.userId }).whereNull("revoked_at").where("expires_at", ">", new Date()).first();
+      if (!session) return res.status(401).json({ error: "Session expired" });
+    }
+    const legacyBearerUntil = Date.parse(process.env.LEGACY_BEARER_AUTH_UNTIL || "");
+    if (bearerToken && (process.env.LEGACY_BEARER_AUTH_ENABLED !== "true" || !Number.isFinite(legacyBearerUntil) || Date.now() >= legacyBearerUntil)) return res.status(401).json({ error: "Bearer authentication is disabled" });
     const user = await db("users").where({ id: decoded.userId }).first();
     if (!user) {
       return res.status(401).json({ error: "Invalid token" });
     }
     req.user = user;
-    Sentry.setUser({ id: user.id, username: user.username, email: user.email });
+    // Id only: email/username are PII and must not leave the process via Sentry.
+    Sentry.setUser({ id: user.id });
     next();
   } catch (error) {
     res.status(401).json({ error: "Invalid token" });

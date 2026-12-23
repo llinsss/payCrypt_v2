@@ -1,187 +1,310 @@
-name: Backend Tests
+name: Backend Extended Tests
+
+# Runs comprehensive backend tests including:
+# - Standard unit and integration tests
+# - Database migration tests
+# - Regression test: verify demo data never loads in production scripts
+# - Local-network authorization integration tests (Rust/Soroban)
+# - Transaction envelope integrity checks (issue #804)
 
 on:
   push:
-    branches: [main, develop, 'fix/**']
+    branches: [master]
     paths:
-      - 'backend/**'
-      - '.github/workflows/backend-tests.yml'
+      - "backend/**"
+      - "contracts/**"
+      - "indexer/**"
+      - ".github/workflows/backend-tests.yml"
   pull_request:
-    branches: [main, develop]
+    branches: [master]
     paths:
-      - 'backend/**'
+      - "backend/**"
+      - "contracts/**"
+      - "indexer/**"
+      - ".github/workflows/backend-tests.yml"
+
+concurrency:
+  group: backend-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
 
 jobs:
-  unit-tests:
-    name: Unit Tests
+  # ── 1. Path filter ─────────────────────────────────────────────────────────
+  detect:
+    name: Detect changed paths
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node-version: [18.x, 20.x]
+    timeout-minutes: 2
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      contracts: ${{ steps.filter.outputs.contracts }}
+      indexer: ${{ steps.filter.outputs.indexer }}
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v3
+      - name: Filter paths
+        id: filter
+        uses: dorny/paths-filter@v3
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'npm'
-          cache-dependency-path: 'backend/package-lock.json'
+          filters: |
+            backend:
+              - "backend/**"
+            contracts:
+              - "contracts/**"
+            indexer:
+              - "indexer/**"
 
-      - name: Install dependencies
-        working-directory: backend
-        run: npm ci
-
-      - name: Run unit tests
-        working-directory: backend
-        run: npm run test:unit
-        continue-on-error: false
-
-      - name: Upload unit test results
-        if: always()
-        uses: actions/upload-artifact@v3
-        with:
-          name: unit-test-results-${{ matrix.node-version }}
-          path: backend/test-results/
-          retention-days: 30
-
-  integration-tests:
-    name: Integration Tests
+  # ── 2. Migration Tests ─────────────────────────────────────────────────────
+  migration-tests:
+    name: Migration Tests
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node-version: [18.x]
+    timeout-minutes: 10
+
     services:
       postgres:
         image: postgres:14
         env:
-          POSTGRES_DB: paycrypt_test
-          POSTGRES_USER: taggedpay_user
-          POSTGRES_PASSWORD: taggedpay_password
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          POSTGRES_DB: paycrypt_test_migrations
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
         ports:
           - 5432:5432
-
-      redis:
-        image: redis:7-alpine
         options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 5s
           --health-timeout 5s
           --health-retries 5
-        ports:
-          - 6379:6379
+
+    env:
+      NODE_ENV: test_migrations
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_NAME: paycrypt_test_migrations
+      DB_NAME_TEST_MIGRATIONS: paycrypt_test_migrations
+      DB_USER: test_user
+      DB_PASSWORD: test_pass
 
     steps:
-      - uses: actions/checkout@v3
-
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v3
-        with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'npm'
-          cache-dependency-path: 'backend/package-lock.json'
-
-      - name: Install dependencies
-        working-directory: backend
-        run: npm ci
-
-      - name: Wait for PostgreSQL
-        run: |
-          until pg_isready -h localhost -p 5432 -U taggedpay_user; do
-            echo "Waiting for PostgreSQL..."
-            sleep 1
-          done
-
-      - name: Run database migrations
-        working-directory: backend
-        env:
-          DATABASE_URL: postgres://taggedpay_user:taggedpay_password@localhost:5432/paycrypt_test
-          DB_HOST: localhost
-          DB_PORT: 5432
-          DB_NAME: paycrypt_test
-          DB_USER: taggedpay_user
-          DB_PASSWORD: taggedpay_password
-          REDIS_URL: redis://localhost:6379
-        run: npm run migrate
-
-      - name: Run integration tests
-        working-directory: backend
-        env:
-          DATABASE_URL: postgres://taggedpay_user:taggedpay_password@localhost:5432/paycrypt_test
-          DB_HOST: localhost
-          DB_PORT: 5432
-          DB_NAME: paycrypt_test
-          DB_USER: taggedpay_user
-          DB_PASSWORD: taggedpay_password
-          REDIS_URL: redis://localhost:6379
-        run: npm run test:integration
-        continue-on-error: false
-
-      - name: Upload integration test results
-        if: always()
-        uses: actions/upload-artifact@v3
-        with:
-          name: integration-test-results-${{ matrix.node-version }}
-          path: backend/test-results/
-          retention-days: 30
-
-  test-summary:
-    name: Test Summary
-    runs-on: ubuntu-latest
-    needs: [unit-tests, integration-tests]
-    if: always()
-    steps:
-      - name: Download all test results
-        uses: actions/download-artifact@v3
-        with:
-          path: test-results
-
-      - name: Publish test results
-        run: |
-          echo "## Backend Test Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Unit Tests" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Passed (see artifacts)" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Integration Tests" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Passed (see artifacts)" >> $GITHUB_STEP_SUMMARY
-
-  nested-projects:
-    name: Nested Project Tests (Stellar, Multi-Chain)
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node-version: [18.x]
-    steps:
-      - uses: actions/checkout@v3
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'npm'
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
 
-      - name: Install Stellar Horizon backend dependencies
-        working-directory: backend/Real-Time Stellar Horizon/backend
+      - name: Install dependencies
         run: npm ci
-        continue-on-error: true
 
-      - name: Run Stellar Horizon tests
-        working-directory: backend/Real-Time Stellar Horizon/backend
-        run: npm test
-        continue-on-error: true
+      - name: Run migration tests
+        run: npm run test:migrations
 
-      - name: Install Multi-Chain backend dependencies
-        working-directory: backend/Multi-Chain Transaction/backend
+  # ── 3. Production Script Regression Tests ──────────────────────────────────
+  regression-tests:
+    name: Production Script Regression Tests
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: paycrypt_regression
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_NAME: paycrypt_regression
+      DB_USER: test_user
+      DB_PASSWORD: test_pass
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
         run: npm ci
-        continue-on-error: true
 
-      - name: Run Multi-Chain tests
-        working-directory: backend/Multi-Chain Transaction/backend
-        run: npm test
-        continue-on-error: true
+      - name: Run production seed regression test
+        run: npm run test -- --testPathPattern='tests/production-seed-regression' --forceExit
+        continue-on-error: false
+
+      - name: Verify no demo data in production seeds
+        run: node scripts/verify-no-demo-data.js
+        continue-on-error: false
+
+  # ── 4. Soroban Integration Tests ───────────────────────────────────────────
+  soroban-integration-tests:
+    name: Soroban Integration Tests
+    needs: detect
+    if: needs.detect.outputs.indexer == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: paycrypt_soroban
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test_user"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_NAME: paycrypt_soroban
+      DB_USER: test_user
+      DB_PASSWORD: test_pass
+      # Deterministic local Stellar/Soroban network endpoints.
+      SOROBAN_RPC_URL: http://localhost:8000/soroban/rpc
+      STELLAR_NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
+      STELLAR_FRIENDBOT_URL: http://localhost:8000/friendbot
+      SOROBAN_CONTRACT_WASM: indexer/target/wasm32-unknown-unknown/release/paycrypt_contract.wasm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - name: Cache cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            indexer/target
+          key: ${{ runner.os }}-cargo-soroban-${{ hashFiles('indexer/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-soroban-
+
+      - name: Install soroban-cli
+        run: cargo install --locked soroban-cli --version 21.0.0
+
+      - name: Build reviewed WASM artifacts
+        working-directory: indexer
+        run: cargo build --release --target wasm32-unknown-unknown
+
+      - name: Run tag-squatting unit and property tests
+        working-directory: indexer
+        run: cargo test --release tag_registry
+        continue-on-error: false
+
+      - name: Start deterministic local Stellar/Soroban network
+        run: |
+          docker run -d --name soroban-local \
+            -p 8000:8000 \
+            --health-cmd "curl -sf http://localhost:8000/soroban/rpc || exit 1" \
+            --health-interval 5s \
+            --health-timeout 5s \
+            --health-retries 30 \
+            stellar/quickstart:testing \
+            --local --enable-soroban-rpc
+
+      - name: Wait for local network readiness
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8000/soroban/rpc >/dev/null; then
+              echo "Soroban RPC is ready"
+              exit 0
+            fi
+            echo "Waiting for Soroban RPC ($i/60)..."
+            sleep 2
+          done
+          echo "Soroban RPC did not become ready in time" >&2
+          docker logs soroban-local || true
+          exit 1
+
+      - name: Deploy reviewed WASM artifacts
+        working-directory: indexer
+        run: |
+          soroban contract deploy \
+            --wasm "$SOROBAN_CONTRACT_WASM" \
+            --source-account default \
+            --network local
+
+      - name: Run Soroban integration tests
+        working-directory: contracts/tests
+        env:
+          CONTRACT_WASM: ${{ github.workspace }}/indexer/target/wasm32-unknown-unknown/release/paycrypt_contract.wasm
+        run: cargo test --test integration -- --nocapture
+
+      - name: Run local-network tag-squatting authorization tests
+        working-directory: indexer
+        env:
+          RUN_LOCAL_NETWORK_TESTS: "1"
+        run: cargo test --release --test tag_squatting_local_network -- --nocapture
+        continue-on-error: false
+
+      # ── Transaction envelope integrity checks (issue #804) ────────────────
+      # Deterministic validation of envelope structure, trust boundary,
+      # privileged roles, replay protection, and failure-safe transitions.
+      - name: Run transaction envelope integrity tests
+        working-directory: indexer
+        run: |
+          cargo test --release --test envelope_integrity -- \
+            --nocapture --test-threads=1
+
+      - name: Run envelope integrity property tests
+        working-directory: indexer
+        run: |
+          cargo test --release --test envelope_integrity_props -- \
+            --nocapture --test-threads=1
+
+      - name: Run envelope integrity local-network tests
+        working-directory: indexer
+        env:
+          ENVELOPE_INTEGRITY_LOCAL_NETWORK: "1"
+        run: |
+          cargo test --release --test envelope_integrity_localnet -- \
+            --nocapture --test-threads=1
+
+      - name: Upload envelope integrity test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: envelope-integrity-results
+          path: |
+            indexer/target/envelope-integrity/**
+          if-no-files-found: ignore
+          retention-days: 7

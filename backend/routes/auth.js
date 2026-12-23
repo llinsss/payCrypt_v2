@@ -1,12 +1,26 @@
 import express from "express";
 import { register, login, setup2FA, enable2FA, verify2FA, googleLogin, refresh, logout } from "../controllers/authController.js";
+import { setUserHighValueThreshold } from "../controllers/highValue2FAController.js";
 import { authenticate } from "../middleware/auth.js";
 import { validate } from "../middleware/validation.js";
 import { auditLog } from "../middleware/audit.js";
 import { authSchemas } from "../schemas/auth.js";
-import { rateLimit, strictAuthRateLimit } from "../middleware/rateLimiter.js";
+import { rateLimit } from "../middleware/rateLimiter.js";
+import { clearAuthCookies, revokeSession, rotateSession, setCsrfCookie } from "../utils/authCookies.js";
 
 const router = express.Router();
+
+router.get("/csrf", (req, res) => res.json({ csrfToken: setCsrfCookie(res) }));
+router.post("/refresh", async (req, res) => {
+	const userId = await rotateSession(req.cookies?.["__Host-refresh"], res);
+	if (!userId) return res.status(401).json({ error: "Invalid refresh session" });
+	res.json({ message: "Session refreshed" });
+});
+router.post("/logout", async (req, res) => {
+	await revokeSession(req.cookies?.["__Host-refresh"]);
+	clearAuthCookies(res);
+	res.status(204).end();
+});
 
 /**
  * @swagger
@@ -300,6 +314,39 @@ router.post("/2fa/enable", authenticate, validate(authSchemas.twoFactorToken), a
  *         description: Unauthorized
  */
 router.post("/2fa/verify", authenticate, strictAuthRateLimit("twoFactorVerify"), validate(authSchemas.twoFactorToken), auditLog("auth"), verify2FA);
+
+/**
+ * @swagger
+ * /api/auth/2fa/high-value-threshold:
+ *   put:
+ *     summary: Set your high-value transfer threshold
+ *     description: >
+ *       Transfers whose USD value is above the effective threshold require a 2FA token
+ *       (`twoFactorToken` in the request body). The effective threshold is the lower of
+ *       your threshold and the system-wide threshold. Send `null` to use the system default.
+ *     tags: [Authentication]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [thresholdUsd]
+ *             properties:
+ *               thresholdUsd:
+ *                 type: number
+ *                 nullable: true
+ *                 minimum: 0
+ *                 example: 50
+ *     responses:
+ *       200:
+ *         description: Threshold updated
+ *       400:
+ *         description: Validation error
+ */
+router.put("/2fa/high-value-threshold", authenticate, validate(authSchemas.highValueThreshold), auditLog("auth"), setUserHighValueThreshold);
 
 /**
  * @swagger
