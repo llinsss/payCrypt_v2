@@ -32,6 +32,10 @@ This document describes the core payment processing system for @tag-to-@tag tran
    - Joi validation schemas
    - Request/response validation
 
+6. **LockService** (`services/LockService.js`)
+   - Distributed locking via Redis
+   - Prevents race conditions in concurrent payment processing
+
 ## Payment Flow
 
 ### Step-by-Step Process
@@ -89,6 +93,31 @@ This document describes the core payment processing system for @tag-to-@tag tran
 10. Return Success Response
     └─ Include transaction ID, hash, and details
 ```
+
+## Distributed Locking Strategy
+
+Concurrent payment requests for the same transaction can race and cause double-spend or duplicate processing. `LockService` guards the critical section of payment processing with a Redis-backed distributed lock.
+
+### Lock Lifecycle
+
+1. **Acquire** — Before processing a payment, the worker acquires a lock keyed by the payment/transaction identifier (e.g. `lock:payment:<referenceId>`). Acquisition uses Redis `SET key value NX PX <ttl>` so only one worker can hold the lock at a time.
+2. **Execute** — The lock holder performs the payment flow (balance check, Stellar submission, DB update).
+3. **Release** — On completion (success or failure), the lock is released in a `finally` block so no lock leaks. Release is ownership-checked (compare-and-delete) so a worker cannot release another worker's lock.
+4. **TTL / Stale Locks** — Every lock has a finite TTL. If a worker crashes before releasing, the Redis key expires and the next request can acquire the lock cleanly instead of deadlocking.
+
+### Failure Semantics
+
+- **Contention** — A second concurrent request for the same payment either waits for the lock or fails gracefully (e.g. `409 Conflict` / retryable error); it never proceeds in parallel with the lock holder.
+- **Redis unavailable** — If lock acquisition fails because Redis is down, the operation fails safely with an explicit error rather than proceeding unlocked. Payments are never processed silently without a lock.
+
+### Test Coverage
+
+Distributed lock behavior is verified by tests covering:
+
+- Two concurrent requests for the same payment — only one proceeds; the other waits or fails gracefully.
+- Lock release after the operation completes — no lock leak.
+- Stale lock (Redis key expires) — the next request acquires the lock cleanly.
+- Lock acquisition failure (Redis down) — the operation fails safely, not silently.
 
 ## API Endpoints
 
@@ -162,6 +191,7 @@ Requires authentication. Processes a @tag-to-@tag payment on Stellar network.
 - `402` - Insufficient funds
 - `403` - Unauthorized
 - `404` - Tag not found
+- `409` - Payment already in progress (lock contention)
 - `503` - Network error (Stellar network unavailable)
 
 ### Get Payment Limits
@@ -360,6 +390,8 @@ Validation errors return `400` status with detailed error messages:
 - **Account Not Found** (404): Recipient account doesn't exist on Stellar
 - **Invalid Secret Key** (400): Secret key format invalid
 - **Multi-Signature Required** (400): Not enough signatures provided
+- **Payment In Progress** (409): Another worker holds the distributed lock for this payment
+- **Lock Unavailable** (503): Redis unavailable; payment aborted safely rather than processed unlocked
 
 ## Multi-Signature Support
 
