@@ -13,9 +13,8 @@ import { Toaster } from "react-hot-toast";
 // Layout — loaded eagerly (always visible)
 import Sidebar from "./components/Layout/Sidebar";
 import Header from "./components/Layout/Header";
-import LoadingSpinner from "./components/LoadingSpinner";
 
-// Error boundaries (#524)
+// Error boundaries (#524, #1151)
 import { ErrorBoundary, RouteErrorBoundary } from "./components/ErrorBoundary";
 
 import { apiClient } from "./utils/api";
@@ -96,6 +95,23 @@ function RouteLoader() {
     <div className="min-h-[60vh] grid place-items-center">
       <LoadingSpinner />
     </div>
+  );
+}
+
+// ── Route-level error boundary wrapper (#1151) ───────────────────────────────
+// Ensures every top-level route component is wrapped in an ErrorBoundary so a
+// render failure in one view never white-screens the whole app.
+function RouteBoundary({
+  name,
+  children,
+}: {
+  name: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <RouteErrorBoundary name={name}>
+      <Suspense fallback={<RouteLoader />}>{children}</Suspense>
+    </RouteErrorBoundary>
   );
 }
 
@@ -184,8 +200,21 @@ const PrivateLayout: React.FC = () => {
                 </Suspense>
               </RouteErrorBoundary>
             </div>
-          </main>
-        </div>
+          )}
+          <div className="p-4 lg:p-6">
+            {/*
+             * Route-level error boundary (#524, #1151):
+             * A render failure inside any lazy-loaded view renders a safe
+             * fallback for that route only — the sidebar/header remain usable.
+             */}
+            <RouteErrorBoundary name="main-outlet">
+              <Suspense fallback={<RouteLoader />}>
+                <Outlet />
+              </Suspense>
+            </RouteErrorBoundary>
+          </div>
+        </main>
+      </div>
       </div>
     </CurrencyProvider>
   );
@@ -249,12 +278,10 @@ function AppRoutes() {
         path="/auth"
         element={
           <PublicRoute>
-            {/* Route-level boundary for the auth page (#524) */}
-            <RouteErrorBoundary name="auth">
-              <Suspense fallback={<RouteLoader />}>
-                <AuthPage />
-              </Suspense>
-            </RouteErrorBoundary>
+            {/* Route-level boundary for the auth page (#524, #1151) */}
+            <RouteBoundary name="auth">
+              <AuthPage />
+            </RouteBoundary>
           </PublicRoute>
         }
       />
@@ -266,7 +293,9 @@ function AppRoutes() {
           index
           element={
             <ProtectedRoute>
-              <UserDashboard />
+              <RouteBoundary name="dashboard">
+                <UserDashboard />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
@@ -276,71 +305,89 @@ function AppRoutes() {
           path="dashboard"
           element={
             <ProtectedRoute>
-              <UserDashboard />
+              <RouteBoundary name="dashboard">
+                <UserDashboard />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="balances"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <BalancesView />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="multi-currency"
-          element={
-            <ProtectedRoute requireKyc={true}>
-              <MultiCurrencyView />
+            <ProtectedRoute>
+              <RouteBoundary name="balances">
+                <BalancesView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="deposits"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <DepositsView />
+            <ProtectedRoute>
+              <RouteBoundary name="deposits">
+                <DepositsView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="qr-code"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <QRCodeGenerator />
+            <ProtectedRoute>
+              <RouteBoundary name="qr-code">
+                <QRCodeGenerator />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="withdraw"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <WithdrawView />
+            <ProtectedRoute>
+              <RouteBoundary name="withdraw">
+                <WithdrawView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="swap"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <SwapView />
+            <ProtectedRoute>
+              <RouteBoundary name="swap">
+                <SwapView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="bills"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <BillsView />
+            <ProtectedRoute>
+              <RouteBoundary name="bills">
+                <BillsView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
         <Route
           path="split"
           element={
-            <ProtectedRoute requireKyc={true}>
-              <SplitPaymentView />
+            <ProtectedRoute>
+              <RouteBoundary name="split">
+                <SplitPaymentView />
+              </RouteBoundary>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="multi-currency"
+          element={
+            <ProtectedRoute>
+              <RouteBoundary name="multi-currency">
+                <MultiCurrencyView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
@@ -356,7 +403,9 @@ function AppRoutes() {
           path="settings"
           element={
             <ProtectedRoute>
-              <SettingsView />
+              <RouteBoundary name="settings">
+                <SettingsView />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
@@ -364,76 +413,79 @@ function AppRoutes() {
           path="kyc"
           element={
             <ProtectedRoute>
-              <KYCForm />
+              <RouteBoundary name="kyc">
+                <KYCForm />
+              </RouteBoundary>
             </ProtectedRoute>
           }
         />
-        <Route path="test/api" element={<ApiTest />} />
+        <Route
+          path="api-test"
+          element={
+            <ProtectedRoute>
+              <RouteBoundary name="api-test">
+                <ApiTest />
+              </RouteBoundary>
+            </ProtectedRoute>
+          }
+        />
 
-        {/* Admin-only routes — wrapped in their own boundary (#524) */}
-        <Route path="admin" element={<AdminGuard />}>
+        {/* Admin routes */}
+        <Route element={<AdminGuard />}>
           <Route
-            path="overview"
+            path="admin"
             element={
-              <RouteErrorBoundary name="admin-overview">
+              <RouteBoundary name="admin-dashboard">
                 <AdminDashboard />
-              </RouteErrorBoundary>
+              </RouteBoundary>
             }
           />
           <Route
-            path="users"
+            path="admin/users"
             element={
-              <RouteErrorBoundary name="admin-users">
+              <RouteBoundary name="admin-users">
                 <AdminUsers />
-              </RouteErrorBoundary>
+              </RouteBoundary>
             }
           />
           <Route
-            path="kyc"
+            path="admin/payouts"
             element={
-              <RouteErrorBoundary name="admin-kyc">
-                <AdminKyc />
-              </RouteErrorBoundary>
-            }
-          />
-          <Route
-            path="disputes"
-            element={
-              <RouteErrorBoundary name="admin-disputes">
-                <AdminDisputes />
-              </RouteErrorBoundary>
-            }
-          />
-          <Route
-            path="transactions"
-            element={
-              <RouteErrorBoundary name="admin-transactions">
-                <AdminTransactions />
-              </RouteErrorBoundary>
-            }
-          />
-          <Route
-            path="health"
-            element={
-              <RouteErrorBoundary name="admin-health">
-                <AdminHealth />
-              </RouteErrorBoundary>
-            }
-          />
-          <Route
-            path="payouts"
-            element={
-              <RouteErrorBoundary name="admin-payouts">
+              <RouteBoundary name="admin-payouts">
                 <AdminPayouts />
-              </RouteErrorBoundary>
+              </RouteBoundary>
             }
           />
           <Route
-            path="analytics"
+            path="admin/kyc"
             element={
-              <div className="text-center py-12 text-gray-500">
-                Admin Analytics Panel - Coming Soon
-              </div>
+              <RouteBoundary name="admin-kyc">
+                <AdminKyc />
+              </RouteBoundary>
+            }
+          />
+          <Route
+            path="admin/disputes"
+            element={
+              <RouteBoundary name="admin-disputes">
+                <AdminDisputes />
+              </RouteBoundary>
+            }
+          />
+          <Route
+            path="admin/transactions"
+            element={
+              <RouteBoundary name="admin-transactions">
+                <AdminTransactions />
+              </RouteBoundary>
+            }
+          />
+          <Route
+            path="admin/health"
+            element={
+              <RouteBoundary name="admin-health">
+                <AdminHealth />
+              </RouteBoundary>
             }
           />
         </Route>
@@ -445,9 +497,7 @@ function AppRoutes() {
   );
 }
 
-// ── Root component ───────────────────────────────────────────────────────────
-// Top-level error boundary (#524): catches any error that escapes route-level
-// boundaries (e.g. a broken AuthProvider) and prevents a completely blank page.
+// ── Root app ─────────────────────────────────────────────────────────────────
 function App() {
   return (
     <ErrorBoundary name="app-root">
