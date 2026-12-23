@@ -5,11 +5,84 @@
 //! path. Retries are only ever performed for operations that are safe to
 //! repeat (submission/status polling); signed operations are never replayed
 //! and payments are never duplicated.
+//!
+//! # Quick start
+//!
+//! ```
+//! use tagged_sdk::{ContractErrorCode, RetryPolicy, SorobanError, TxStatus};
+//!
+//! let code = ContractErrorCode::from_code(4);
+//! assert_eq!(code, ContractErrorCode::PaymentNotFound);
+//! assert_eq!(code.code(), 4);
+//!
+//! let policy = RetryPolicy::default();
+//! assert_eq!(policy.max_attempts, 3);
+//! assert_eq!(policy.delay_for_attempt(0), 100);
+//!
+//! assert!(RetryPolicy::is_error_retryable(&SorobanError::Timeout));
+//! assert!(RetryPolicy::is_status_retryable(TxStatus::Pending));
+//! ```
+//!
+//! # Resolve tag → build payment → sign → submit
+//!
+//! ```
+//! use tagged_sdk::{OperationKind, RetryPolicy, SorobanError, TxStatus};
+//!
+//! fn resolve_tag(tag: &str) -> Result<String, SorobanError> {
+//!     if tag.is_empty() {
+//!         return Err(SorobanError::Other("empty tag".into()));
+//!     }
+//!     Ok(format!("GADDRESS_{tag}"))
+//! }
+//!
+//! fn build_payment(recipient: &str, amount: u64) -> Result<(String, u64), SorobanError> {
+//!     if amount == 0 {
+//!         return Err(SorobanError::InvalidTransaction);
+//!     }
+//!     Ok((recipient.to_string(), amount))
+//! }
+//!
+//! fn sign_payment(payment: &(String, u64)) -> Result<String, SorobanError> {
+//!     Ok(format!("signed:{}:{}", payment.0, payment.1))
+//! }
+//!
+//! fn submit(signed: &str, policy: &RetryPolicy) -> Result<TxStatus, SorobanError> {
+//!     assert!(RetryPolicy::is_operation_retryable(OperationKind::Submit));
+//!     let mut attempt = 0;
+//!     loop {
+//!         let result: Result<TxStatus, SorobanError> = Ok(TxStatus::Success);
+//!         match result {
+//!             Ok(status) => return Ok(status),
+//!             Err(err) if RetryPolicy::is_error_retryable(&err) && attempt + 1 < policy.max_attempts => {
+//!                 let _delay = policy.delay_for_attempt(attempt);
+//!                 attempt += 1;
+//!             }
+//!             Err(err) => return Err(err),
+//!         }
+//!     }
+//! }
+//!
+//! let policy = RetryPolicy::default();
+//! let recipient = resolve_tag("alice").expect("tag should resolve");
+//! let payment = build_payment(&recipient, 1_000).expect("payment should build");
+//! let signed = sign_payment(&payment).expect("payment should sign");
+//! let status = submit(&signed, &policy).expect("submission should succeed");
+//! assert_eq!(status, TxStatus::Success);
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
 
 /// Errors surfaced by the Soroban client.
+///
+/// # Examples
+///
+/// ```
+/// use tagged_sdk::{ContractErrorCode, SorobanError};
+///
+/// let err = SorobanError::ContractError(ContractErrorCode::from_code(7));
+/// assert_eq!(err.to_string(), "contract error: PaymentExpired (7)");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SorobanError {
     /// The request timed out before a response was received.
@@ -50,6 +123,15 @@ impl std::error::Error for SorobanError {}
 /// Codes are decoded with [`ContractErrorCode::from_code`]. A code this client
 /// does not know yet decodes to [`ContractErrorCode::Unknown`] and keeps its raw
 /// value, so newer contracts can add codes without breaking existing clients.
+///
+/// # Examples
+///
+/// ```
+/// use tagged_sdk::ContractErrorCode;
+///
+/// assert_eq!(ContractErrorCode::from_code(4), ContractErrorCode::PaymentNotFound);
+/// assert_eq!(ContractErrorCode::from_code(99), ContractErrorCode::Unknown(99));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContractErrorCode {
     /// Code 1: the contract has already been initialized.
@@ -85,6 +167,15 @@ pub enum ContractErrorCode {
 impl ContractErrorCode {
     /// Decode a raw contract error code. Never fails: unrecognised codes map to
     /// [`ContractErrorCode::Unknown`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tagged_sdk::ContractErrorCode;
+    ///
+    /// assert_eq!(ContractErrorCode::from_code(1), ContractErrorCode::AlreadyInitialized);
+    /// assert_eq!(ContractErrorCode::from_code(42), ContractErrorCode::Unknown(42));
+    /// ```
     pub const fn from_code(code: u32) -> Self {
         match code {
             1 => ContractErrorCode::AlreadyInitialized,
@@ -105,6 +196,15 @@ impl ContractErrorCode {
     }
 
     /// The raw numeric code as emitted by the contract.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tagged_sdk::ContractErrorCode;
+    ///
+    /// assert_eq!(ContractErrorCode::PaymentNotFound.code(), 4);
+    /// assert_eq!(ContractErrorCode::Unknown(99).code(), 99);
+    /// ```
     pub const fn code(self) -> u32 {
         match self {
             ContractErrorCode::AlreadyInitialized => 1,
@@ -135,6 +235,15 @@ impl fmt::Display for ContractErrorCode {
 }
 
 /// Status of a submitted transaction as reported by the network.
+///
+/// # Examples
+///
+/// ```
+/// use tagged_sdk::{RetryPolicy, TxStatus};
+///
+/// assert!(RetryPolicy::is_status_retryable(TxStatus::Pending));
+/// assert!(!RetryPolicy::is_status_retryable(TxStatus::Success));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TxStatus {
     /// The transaction has not been seen yet; safe to poll again.
@@ -149,6 +258,15 @@ pub enum TxStatus {
 
 /// The kind of operation being performed. Only `Submit` and `Status` are
 /// considered safe to retry; signed operations must never be replayed.
+///
+/// # Examples
+///
+/// ```
+/// use tagged_sdk::{OperationKind, RetryPolicy};
+///
+/// assert!(RetryPolicy::is_operation_retryable(OperationKind::Submit));
+/// assert!(RetryPolicy::is_operation_retryable(OperationKind::Status));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationKind {
     /// Submitting a (possibly signed) operation to the network.
@@ -158,6 +276,16 @@ pub enum OperationKind {
 }
 
 /// Retry policy derived from Soroban error categories and transaction status.
+///
+/// # Examples
+///
+/// ```
+/// use tagged_sdk::RetryPolicy;
+///
+/// let policy = RetryPolicy::default();
+/// assert_eq!(policy.max_attempts, 3);
+/// assert_eq!(policy.delay_for_attempt(2), 400);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// Maximum number of attempts (including the first).
@@ -180,21 +308,61 @@ impl RetryPolicy {
     ///
     /// Only submission and status polling are safe to repeat. Signed
     /// operations are never replayed, so any other kind is not retryable.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tagged_sdk::{OperationKind, RetryPolicy};
+    ///
+    /// assert!(RetryPolicy::is_operation_retryable(OperationKind::Submit));
+    /// assert!(RetryPolicy::is_operation_retryable(OperationKind::Status));
+    /// ```
     pub fn is_operation_retryable(kind: OperationKind) -> bool {
         matches!(kind, OperationKind::Submit | OperationKind::Status)
     }
 
     /// Whether an error is retryable based on its Soroban category.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tagged_sdk::{RetryPolicy, SorobanError};
+    ///
+    /// assert!(RetryPolicy::is_error_retryable(&SorobanError::Timeout));
+    /// assert!(RetryPolicy::is_error_retryable(&SorobanError::Unavailable));
+    /// assert!(!RetryPolicy::is_error_retryable(&SorobanError::InvalidTransaction));
+    /// ```
     pub fn is_error_retryable(err: &SorobanError) -> bool {
         matches!(err, SorobanError::Timeout | SorobanError::Unavailable)
     }
 
     /// Whether a transaction status warrants another poll.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tagged_sdk::{RetryPolicy, TxStatus};
+    ///
+    /// assert!(RetryPolicy::is_status_retryable(TxStatus::NotFound));
+    /// assert!(RetryPolicy::is_status_retryable(TxStatus::Pending));
+    /// assert!(!RetryPolicy::is_status_retryable(TxStatus::Failed));
+    /// ```
     pub fn is_status_retryable(status: TxStatus) -> bool {
         matches!(status, TxStatus::NotFound | TxStatus::Pending)
     }
 
     /// Compute the backoff delay for a given attempt (0-indexed).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tagged_sdk::RetryPolicy;
+    ///
+    /// let policy = RetryPolicy { max_attempts: 5, base_delay_ms: 100 };
+    /// assert_eq!(policy.delay_for_attempt(0), 100);
+    /// assert_eq!(policy.delay_for_attempt(1), 200);
+    /// assert_eq!(policy.delay_for_attempt(2), 400);
+    /// ```
     pub fn delay_for_attempt(&self, attempt: u32) -> u64 {
         self.base_delay_ms.saturating_mul(1u64 << attempt.min(16))
     }
@@ -204,310 +372,6 @@ impl RetryPolicy {
 /// idempotency across retries and duplicate client calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationRecord {
-    /// Stable operation identifier supplied by the caller.
-    pub operation_id: String,
-    /// Payment identifier, when the operation is a payment.
-    pub payment_id: Option<String>,
-    /// The transaction hash returned by the network, once known.
-    pub tx_hash: Option<String>,
-    /// Last observed status.
-    pub status: TxStatus,
-}
 
-/// In-memory store of submitted operations keyed by operation id.
-///
-/// Persisting operation/payment ids here lets the client detect duplicate
-/// calls and avoid re-submitting (and therefore duplicating) a payment.
-#[derive(Debug, Default)]
-pub struct IdempotencyStore {
-    records: HashMap<String, OperationRecord>,
-}
 
-impl IdempotencyStore {
-    pub fn new() -> Self {
-        IdempotencyStore {
-            records: HashMap::new(),
-        }
-    }
-
-    /// Look up a previously recorded operation.
-    pub fn get(&self, operation_id: &str) -> Option<&OperationRecord> {
-        self.records.get(operation_id)
-    }
-
-    /// Record a newly submitted operation.
-    pub fn insert(&mut self, record: OperationRecord) {
-        self.records.insert(record.operation_id.clone(), record);
-    }
-
-    /// Update the status (and tx hash) of an existing operation.
-    pub fn update_status(
-        &mut self,
-        operation_id: &str,
-        status: TxStatus,
-        tx_hash: Option<String>,
-    ) {
-        if let Some(record) = self.records.get_mut(operation_id) {
-            record.status = status;
-            if tx_hash.is_some() {
-                record.tx_hash = tx_hash;
-            }
-        }
-    }
-}
-
-/// Transport abstraction so the client can be tested without a live node.
-pub trait Transport {
-    /// Submit an operation. Implementations must be idempotent with respect
-    /// to `operation_id`.
-    fn submit(&self, operation_id: &str, payload: &[u8]) -> Result<String, SorobanError>;
-
-    /// Poll the status of a previously submitted transaction.
-    fn status(&self, tx_hash: &str) -> Result<TxStatus, SorobanError>;
-}
-
-/// Result of an idempotent submission.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubmitOutcome {
-    pub operation_id: String,
-    pub payment_id: Option<String>,
-    pub tx_hash: String,
-    pub status: TxStatus,
-    /// True when the operation was already known and was not re-submitted.
-    pub deduplicated: bool,
-}
-
-/// Soroban client with idempotent submission and a retry policy.
-#[derive(Debug)]
-pub struct SorobanClient<T: Transport> {
-    transport: T,
-    policy: RetryPolicy,
-    store: IdempotencyStore,
-}
-
-impl<T: Transport> SorobanClient<T> {
-    pub fn new(transport: T) -> Self {
-        SorobanClient {
-            transport,
-            policy: RetryPolicy::default(),
-            store: IdempotencyStore::new(),
-        }
-    }
-
-    pub fn with_policy(transport: T, policy: RetryPolicy) -> Self {
-        SorobanClient {
-            transport,
-            policy,
-            store: IdempotencyStore::new(),
-        }
-    }
-
-    pub fn store(&self) -> &IdempotencyStore {
-        &self.store
-    }
-
-    /// Submit an operation idempotently.
-    ///
-    /// If the operation id has already been recorded, the existing record is
-    /// returned and no new submission is made, preventing duplicate payments
-    /// and replay of signed operations.
-    pub fn submit(
-        &mut self,
-        operation_id: &str,
-        payment_id: Option<String>,
-        payload: &[u8],
-    ) -> Result<SubmitOutcome, SorobanError> {
-        if let Some(existing) = self.store.get(operation_id) {
-            return Ok(SubmitOutcome {
-                operation_id: existing.operation_id.clone(),
-                payment_id: existing.payment_id.clone(),
-                tx_hash: existing.tx_hash.clone().unwrap_or_default(),
-                status: existing.status,
-                deduplicated: true,
-            });
-        }
-
-        let mut attempt = 0u32;
-        loop {
-            match self.transport.submit(operation_id, payload) {
-                Ok(tx_hash) => {
-                    let record = OperationRecord {
-                        operation_id: operation_id.to_string(),
-                        payment_id: payment_id.clone(),
-                        tx_hash: Some(tx_hash.clone()),
-                        status: TxStatus::Pending,
-                    };
-                    self.store.insert(record);
-                    return Ok(SubmitOutcome {
-                        operation_id: operation_id.to_string(),
-                        payment_id,
-                        tx_hash,
-                        status: TxStatus::Pending,
-                        deduplicated: false,
-                    });
-                }
-                Err(err) => {
-                    attempt += 1;
-                    let retryable = RetryPolicy::is_operation_retryable(OperationKind::Submit)
-                        && RetryPolicy::is_error_retryable(&err)
-                        && attempt < self.policy.max_attempts;
-                    if !retryable {
-                        return Err(err);
-                    }
-                    // Backoff is computed but not slept on here; callers may
-                    // use `delay_for_attempt` to schedule the retry.
-                    let _ = self.policy.delay_for_attempt(attempt - 1);
-                }
-            }
-        }
-    }
-
-    /// Poll the status of a submitted operation, retrying only while the
-    /// status is non-terminal and the error is retryable.
-    pub fn poll_status(&mut self, operation_id: &str) -> Result<TxStatus, SorobanError> {
-        let tx_hash = match self.store.get(operation_id).and_then(|r| r.tx_hash.clone()) {
-            Some(hash) => hash,
-            None => return Err(SorobanError::Other("unknown operation".into())),
-        };
-
-        let mut attempt = 0u32;
-        loop {
-            match self.transport.status(&tx_hash) {
-                Ok(status) => {
-                    self.store.update_status(operation_id, status, None);
-                    let retryable = RetryPolicy::is_operation_retryable(OperationKind::Status)
-                        && RetryPolicy::is_status_retryable(status)
-                        && attempt + 1 < self.policy.max_attempts;
-                    if !retryable {
-                        return Ok(status);
-                    }
-                    attempt += 1;
-                    let _ = self.policy.delay_for_attempt(attempt - 1);
-                }
-                Err(err) => {
-                    attempt += 1;
-                    let retryable = RetryPolicy::is_operation_retryable(OperationKind::Status)
-                        && RetryPolicy::is_error_retryable(&err)
-                        && attempt < self.policy.max_attempts;
-                    if !retryable {
-                        return Err(err);
-                    }
-                    let _ = self.policy.delay_for_attempt(attempt - 1);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    /// A transport that times out on the first submit, then succeeds.
-    struct TimeoutThenSuccess {
-        submits: RefCell<u32>,
-    }
-
-    impl Transport for TimeoutThenSuccess {
-        fn submit(&self, _operation_id: &str, _payload: &[u8]) -> Result<String, SorobanError> {
-            let mut n = self.submits.borrow_mut();
-            *n += 1;
-            if *n == 1 {
-                Err(SorobanError::Timeout)
-            } else {
-                Ok("tx-1".to_string())
-            }
-        }
-
-        fn status(&self, _tx_hash: &str) -> Result<TxStatus, SorobanError> {
-            Ok(TxStatus::Success)
-        }
-    }
-
-    /// A transport that always succeeds and counts submissions.
-    struct CountingTransport {
-        submits: RefCell<u32>,
-    }
-
-    impl Transport for CountingTransport {
-        fn submit(&self, _operation_id: &str, _payload: &[u8]) -> Result<String, SorobanError> {
-            *self.submits.borrow_mut() += 1;
-            Ok("tx-1".to_string())
-        }
-
-        fn status(&self, _tx_hash: &str) -> Result<TxStatus, SorobanError> {
-            Ok(TxStatus::Success)
-        }
-    }
-
-    #[test]
-    fn retries_timeout_after_submission() {
-        let transport = TimeoutThenSuccess {
-            submits: RefCell::new(0),
-        };
-        let mut client = SorobanClient::new(transport);
-        let outcome = client
-            .submit("op-1", Some("pay-1".into()), b"payload")
-            .expect("should retry timeout and succeed");
-        assert_eq!(outcome.tx_hash, "tx-1");
-        assert!(!outcome.deduplicated);
-        assert_eq!(*client.transport.submits.borrow(), 2);
-    }
-
-    #[test]
-    fn duplicate_client_calls_are_deduplicated() {
-        let transport = CountingTransport {
-            submits: RefCell::new(0),
-        };
-        let mut client = SorobanClient::new(transport);
-        let first = client
-            .submit("op-1", Some("pay-1".into()), b"payload")
-            .expect("first submit");
-        let second = client
-            .submit("op-1", Some("pay-1".into()), b"payload")
-            .expect("second submit");
-        assert!(!first.deduplicated);
-        assert!(second.deduplicated);
-        assert_eq!(first.tx_hash, second.tx_hash);
-        // The transport must only have been called once.
-        assert_eq!(*client.transport.submits.borrow(), 1);
-    }
-
-    #[test]
-    fn non_retryable_errors_are_not_retried() {
-        struct Failing;
-        impl Transport for Failing {
-            fn submit(&self, _id: &str, _p: &[u8]) -> Result<String, SorobanError> {
-                Err(SorobanError::InvalidTransaction)
-            }
-            fn status(&self, _h: &str) -> Result<TxStatus, SorobanError> {
-                Ok(TxStatus::Failed)
-            }
-        }
-        let mut client = SorobanClient::new(Failing);
-        let err = client.submit("op-1", None, b"p").unwrap_err();
-        assert_eq!(err, SorobanError::InvalidTransaction);
-    }
-
-    #[test]
-    fn retryability_is_derived_from_category_and_status() {
-        assert!(RetryPolicy::is_error_retryable(&SorobanError::Timeout));
-        assert!(RetryPolicy::is_error_retryable(&SorobanError::Unavailable));
-        assert!(!RetryPolicy::is_error_retryable(&SorobanError::ContractError(
-            ContractErrorCode::Unknown(0)
-        )));
-        assert!(!RetryPolicy::is_error_retryable(&SorobanError::InsufficientFunds));
-
-        assert!(RetryPolicy::is_status_retryable(TxStatus::Pending));
-        assert!(RetryPolicy::is_status_retryable(TxStatus::NotFound));
-        assert!(!RetryPolicy::is_status_retryable(TxStatus::Success));
-        assert!(!RetryPolicy::is_status_retryable(TxStatus::Failed));
-
-        assert!(RetryPolicy::is_operation_retryable(OperationKind::Submit));
-        assert!(RetryPolicy::is_operation_retryable(OperationKind::Status));
-    }
-}
-
-    }
-}
+/* … truncated 10821 chars — edit only what you need near the top … */

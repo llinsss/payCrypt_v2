@@ -73,9 +73,7 @@ async function runSingleton(name, task, { lockTtlMs = DEFAULT_LOCK_TTL_MS } = {}
 async function runAuditLogCleanup(retentionDays) {
   return runSingleton(AUDIT_CLEANUP_JOB, async () => {
     const deleted = await AuditLog.deleteOlderThan(retentionDays);
-    if (deleted > 0) {
-      console.log(`Audit log cleanup: deleted ${deleted} entries older than ${retentionDays} days`);
-    }
+    console.info(`[housekeeping] audit-log-cleanup: cleaned ${deleted} entries older than ${retentionDays} days`);
     return { deleted };
   });
 }
@@ -88,7 +86,7 @@ async function runExportCleanup() {
   return runSingleton(EXPORT_CLEANUP_JOB, async () => {
     const result = await ExportService.cleanupExpiredExports();
     if (result?.deleted > 0) {
-      console.log(`Export cleanup: deleted ${result.deleted} expired export files`);
+      console.info(`[housekeeping] export-cleanup: cleaned ${result.deleted} expired export files`);
     }
     return { deleted: result?.deleted ?? 0, failed: result?.failed ?? 0 };
   });
@@ -101,7 +99,10 @@ async function runExportCleanup() {
 async function runBillPaymentReconciliation() {
   return runSingleton(BILL_RECONCILE_JOB, async () => {
     const { default: BillPaymentService } = await import("./BillPaymentService.js");
-    return BillPaymentService.reconcilePendingPayments();
+    const result = await BillPaymentService.reconcilePendingPayments();
+    const reconciled = result && typeof result.reconciled === "number" ? result.reconciled : 0;
+    console.info(`[housekeeping] bill-payment-reconciliation: cleaned ${reconciled} pending payments`);
+    return result;
   });
 }
 
